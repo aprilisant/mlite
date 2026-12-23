@@ -1476,57 +1476,70 @@ class Admin extends AdminModule
 
     public function getImportKelurahan()
     {
-        $filename = 'https://basoro.id/downloads/villages.csv';
-        echo '['.date('d-m-Y H:i:s').'][info] --- Mengimpor file csv<br>';
-
-        $csvData = file_get_contents($filename);
-        if (!$csvData) {
-            echo '['.date('d-m-Y H:i:s').'][error] File tidak ditemukan<br>';
-            exit();
-        }
-
-        echo '['.date('d-m-Y H:i:s').'][info] Berkas ditemukan<br>';
-        echo '['.date('d-m-Y H:i:s').'][info] Memasukkan data...<br>';
+        // Sumber: kode wilayah Kemendagri (Kepmendagri No 300.2.2-2138 Tahun 2025),
+        // github.com/cahyadsn/wilayah (lisensi MIT). Kode desa 10 digit diawali kode
+        // kecamatan 6 digit, sama dengan pola kd_kec di tabel kecamatan dan filter
+        // dropdown desa di form pasien. Sumber lama (villages.csv) memakai kode BPS
+        // yang susunan kecamatannya berbeda sehingga desa tampil di kecamatan yang salah.
+        $filename = 'https://raw.githubusercontent.com/cahyadsn/wilayah/master/db/wilayah.sql';
+        $log = function ($level, $msg) {
+            echo '['.date('d-m-Y H:i:s').']['.$level.'] '.htmlspecialchars($msg, ENT_QUOTES, 'UTF-8').'<br>';
+        };
 
         $pdo = $this->core->db()->pdo();
         $pdo->setAttribute(\PDO::ATTR_ERRMODE, \PDO::ERRMODE_EXCEPTION);
 
-        $lines = explode(PHP_EOL, $csvData);
-
-        $pdo->beginTransaction();
-
-        $stmt = $pdo->prepare("
-            REPLACE INTO kelurahan (kd_kel, nm_kel)
-            VALUES (?, ?)
-        ");
-
-        $total = 0;
-
-        foreach ($lines as $line) {
-
-            if (empty(trim($line))) continue;
-
-            $delimiter = str_contains($line, ';') ? ';' : ',';
-            $data = str_getcsv($line, $delimiter, '"', '\\');
-
-            if (!isset($data[0], $data[2])) continue;
-
-            $kode = trim($data[0]);
-            $nama = trim($data[2]);
-
-            if ($kode === '' || $nama === '') continue;
-
-            try {
-                $stmt->execute([$kode, $nama]);
-                $total++;
-            } catch (\Exception $e) {
-                echo '['.date('d-m-Y H:i:s').'][error] '.$e->getMessage().'<br>';
+        // Pemeriksaan skema (MySQL/MariaDB). Database hasil impor aplikasi lain sering
+        // memakai kd_kel INT (kode 10 digit terpotong ke 2147483647) atau UNIQUE pada
+        // nm_kel (REPLACE INTO diam-diam menghapus desa lain yang namanya sama).
+        if (!(defined('DBDRIVER') && DBDRIVER == 'sqlite')) {
+            $col = $pdo->query("SELECT DATA_TYPE, CHARACTER_MAXIMUM_LENGTH FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'kelurahan' AND COLUMN_NAME = 'kd_kel'")->fetch(\PDO::FETCH_ASSOC);
+            if (!$col || !in_array(strtolower($col['DATA_TYPE']), ['varchar', 'char'], true) || (int) $col['CHARACTER_MAXIMUM_LENGTH'] < 10) {
+                $log('error', 'Kolom kelurahan.kd_kel harus bertipe teks minimal 10 karakter (saat ini: '.($col ? $col['DATA_TYPE'].'('.$col['CHARACTER_MAXIMUM_LENGTH'].')' : 'tidak ditemukan').'). Jalankan dulu: ALTER TABLE kelurahan MODIFY kd_kel varchar(11) NOT NULL; Impor dibatalkan, tidak ada data yang diubah.');
+                exit();
+            }
+            $uniq = (int) $pdo->query("SELECT COUNT(*) FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'kelurahan' AND COLUMN_NAME = 'nm_kel' AND NON_UNIQUE = 0")->fetchColumn();
+            if ($uniq > 0) {
+                $log('error', 'Tabel kelurahan memiliki indeks UNIQUE pada nm_kel, sehingga desa bernama sama di wilayah berbeda akan saling menghapus. Ganti dulu dengan indeks biasa (contoh: ALTER TABLE kelurahan DROP INDEX nm_kel, ADD INDEX nm_kel (nm_kel)). Impor dibatalkan, tidak ada data yang diubah.');
+                exit();
             }
         }
 
-        $pdo->commit();
+        $log('info', '--- Mengunduh data wilayah Kemendagri');
+        $data = @file_get_contents($filename);
+        if (!$data) {
+            $log('error', 'Berkas sumber tidak dapat diunduh');
+            exit();
+        }
 
-        echo '['.date('d-m-Y H:i:s').'][info] Impor selesai. Total: '.$total.' data<br>';
+        // Baris desa berbentuk ('PP.KK.CC.DDDD','Nama Desa'); kutip tunggal di nama ditulis ''.
+        preg_match_all("/\\('(\\d{2})\\.(\\d{2})\\.(\\d{2})\\.(\\d{4})','((?:[^']|'')*)'\\)/", $data, $m, PREG_SET_ORDER);
+        if (count($m) < 50000) {
+            $log('error', 'Isi berkas sumber tidak sesuai format yang diharapkan ('.count($m).' desa). Impor dibatalkan.');
+            exit();
+        }
+        $log('info', 'Berkas ditemukan: '.count($m).' desa/kelurahan');
+        $log('info', 'Memasukkan data...');
+
+        $stmt = $pdo->prepare("REPLACE INTO kelurahan (kd_kel, nm_kel) VALUES (?, ?)");
+        $total = 0;
+        $pdo->beginTransaction();
+        try {
+            foreach ($m as $row) {
+                $kode = $row[1].$row[2].$row[3].$row[4];
+                $nama = trim(str_replace(["''", "\u{2019}"], "'", $row[5]));
+                if ($nama === '') continue;
+                $stmt->execute([$kode, mb_substr($nama, 0, 60)]);
+                $total++;
+            }
+            $pdo->commit();
+        } catch (\Exception $e) {
+            $pdo->rollBack();
+            $log('error', 'Impor dibatalkan: '.$e->getMessage());
+            exit();
+        }
+
+        $log('info', 'Impor selesai. Total: '.$total.' data');
         exit();
     }
     /* End Kelurahan Section */   
