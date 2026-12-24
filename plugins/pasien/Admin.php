@@ -145,13 +145,43 @@ class Admin extends AdminModule
     };
     if (isset($_POST['no_rkm_medis'])) {
       $pasien = $this->db('pasien')->where('no_rkm_medis', $_POST['no_rkm_medis'])->oneArray();
-      $pasien['propinsi'] = $this->db('propinsi')->where('kd_prop', $pasien['kd_prop'])->oneArray();
-      $pasien['kabupaten'] = $this->db('kabupaten')->where('kd_kab', $pasien['kd_kab'])->oneArray();
-      $pasien['kecamatan'] = $this->db('kecamatan')->where('kd_kec', $pasien['kd_kec'])->oneArray();
-      $pasien['kelurahan'] = $this->db('kelurahan')->where('kd_kel', $pasien['kd_kel'])->oneArray();
+      $__rowProp = $this->db('propinsi')->where('kd_prop', $pasien['kd_prop'])->oneArray();
+      $__rowKab = $this->db('kabupaten')->where('kd_kab', $pasien['kd_kab'])->oneArray();
+      $__rowKec = $this->db('kecamatan')->where('kd_kec', $pasien['kd_kec'])->oneArray();
+      $__rowKel = $this->db('kelurahan')->where('kd_kel', $pasien['kd_kel'])->oneArray();
+      $pasien['propinsi'] = $__rowProp ?: ['nm_prop' => '-'];
+      $pasien['kabupaten'] = $__rowKab ?: ['nm_kab' => '-'];
+      $pasien['kecamatan'] = $__rowKec ?: ['nm_kec' => '-'];
+      $pasien['kelurahan'] = $__rowKel ?: ['nm_kel' => '-'];
       $kabupaten = $__filterKabByKdProp($pasien['kd_prop']);
       $kecamatan = $__filterKecByKdKab($pasien['kd_kab']);
       $kelurahan = $__filterKelByKdKec($pasien['kd_kec']);
+      // Kode lama yang pendek (misalnya "1" atau "-") jangan dipakai sebagai awalan
+      // filter, karena akan memuat ribuan wilayah yang tidak berkaitan.
+      if (strlen((string) $pasien['kd_prop']) < 2) { $kabupaten = []; }
+      if (strlen((string) $pasien['kd_kab']) < 4) { $kecamatan = []; }
+      if (strlen((string) $pasien['kd_kec']) < 6) { $kelurahan = []; }
+      // Data wilayah lama (kode tidak mengikuti pola Kemendagri) tidak muncul di
+      // daftar bertingkat. Sisipkan wilayah milik pasien agar tetap terpilih dan
+      // tidak hilang/terganti saat form disimpan.
+      $__keepCurrent = function (array $list, $kdKey, $nmKey, $kd, $row) {
+        $kd = (string) $kd;
+        if ($kd === '') {
+          return $list;
+        }
+        foreach ($list as $it) {
+          if (isset($it[$kdKey]) && (string) $it[$kdKey] === $kd) {
+            return $list;
+          }
+        }
+        $nm = (is_array($row) && isset($row[$nmKey]) && trim((string) $row[$nmKey]) !== '') ? $row[$nmKey] : '(kode lama ' . $kd . ')';
+        array_unshift($list, [$kdKey => $kd, $nmKey => $nm]);
+        return $list;
+      };
+      $propinsi = $__keepCurrent($propinsi, 'kd_prop', 'nm_prop', $pasien['kd_prop'], $__rowProp);
+      $kabupaten = $__keepCurrent($kabupaten, 'kd_kab', 'nm_kab', $pasien['kd_kab'], $__rowKab);
+      $kecamatan = $__keepCurrent($kecamatan, 'kd_kec', 'nm_kec', $pasien['kd_kec'], $__rowKec);
+      $kelurahan = $__keepCurrent($kelurahan, 'kd_kel', 'nm_kel', $pasien['kd_kel'], $__rowKel);
       echo $this->draw('form.html', [
         'pasien' => htmlspecialchars_array($pasien),
         'penjab' => htmlspecialchars_array($penjab),
@@ -387,23 +417,31 @@ class Admin extends AdminModule
     $mlite_crud_permissions = $this->core->loadCrudPermissions('pasien');
     $_POST['tgl_daftar'] = date('Y-m-d', strtotime($_POST['tgl_daftar']));
     $pasien = $this->db('pasien')->where('no_rkm_medis', $_POST['no_rkm_medis'])->oneArray();
-    $cek_prop = $this->db('propinsi')->where('kd_prop', $_POST['kd_prop'])->oneArray();
-    if (!$cek_prop) {
-      $this->db('propinsi')->save(['kd_prop' => $_POST['kd_prop'], 'nm_prop' => $_POST['nm_prop']]);
+    // Master wilayah hanya ditambah bila kode DAN nama terisi dan kodenya belum ada.
+    // Kode kosong atau nama kosong/"-" tidak pernah membuat baris master baru.
+    $__isi = function ($v) {
+      $v = trim((string) $v);
+      return $v !== '' && $v !== '-' && strpos($v, '(kode lama ') !== 0;
+    };
+    foreach ([['propinsi', 'kd_prop', 'nm_prop'], ['kabupaten', 'kd_kab', 'nm_kab'], ['kecamatan', 'kd_kec', 'nm_kec']] as $__w) {
+      $__kd = isset($_POST[$__w[1]]) ? trim((string) $_POST[$__w[1]]) : '';
+      $__nm = isset($_POST[$__w[2]]) ? $_POST[$__w[2]] : '';
+      if ($__kd !== '' && $__isi($__nm) && !$this->db($__w[0])->where($__w[1], $__kd)->oneArray()) {
+        $this->db($__w[0])->save([$__w[1] => $__kd, $__w[2] => $__nm]);
+      }
     }
-    $cek_kab = $this->db('kabupaten')->where('kd_kab', $_POST['kd_kab'])->oneArray();
-    if (!$cek_kab) {
-      $this->db('kabupaten')->save(['kd_kab' => $_POST['kd_kab'], 'nm_kab' => $_POST['nm_kab']]);
-    }
-    $cek_kec = $this->db('kecamatan')->where('kd_kec', $_POST['kd_kec'])->oneArray();
-    if (!$cek_kec) {
-      $this->db('kecamatan')->save(['kd_kec' => $_POST['kd_kec'], 'nm_kec' => $_POST['nm_kec']]);
-    }
-    $cek_kel = $this->db('kelurahan')->where('nm_kel', $_POST['nm_kel'])->oneArray();
-    if (!$cek_kel) {
-      $result = $this->db('kelurahan')->select('kd_kel')->desc('kd_kel')->limit(1)->oneArray();
-      $_POST['kd_kel'] = $result['kd_kel'] + 1;
-      $this->db('kelurahan')->save(['kd_kel' => $_POST['kd_kel'], 'nm_kel' => $_POST['nm_kel']]);
+    // Desa: kode yang dipilih selalu dipertahankan. Pencarian/penambahan berdasarkan
+    // nama hanya dipakai bila kode desa kosong dan namanya terisi.
+    $__kdKel = isset($_POST['kd_kel']) ? trim((string) $_POST['kd_kel']) : '';
+    if ($__kdKel === '' && isset($_POST['nm_kel']) && $__isi($_POST['nm_kel'])) {
+      $cek_kel = $this->db('kelurahan')->where('nm_kel', $_POST['nm_kel'])->oneArray();
+      if ($cek_kel) {
+        $_POST['kd_kel'] = $cek_kel['kd_kel'];
+      } else {
+        $result = $this->db()->pdo()->query("SELECT MAX(CAST(kd_kel AS UNSIGNED)) AS m FROM kelurahan WHERE LENGTH(kd_kel) < 10")->fetch(\PDO::FETCH_ASSOC);
+        $_POST['kd_kel'] = (string) (((int) ($result['m'] ?? 0)) + 1);
+        $this->db('kelurahan')->save(['kd_kel' => $_POST['kd_kel'], 'nm_kel' => $_POST['nm_kel']]);
+      }
     }
 
     $manual = $_POST['manual'];
